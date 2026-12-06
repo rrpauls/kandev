@@ -65,6 +65,9 @@ func TestExternalMCP_ToolsListOverHTTP(t *testing.T) {
 	assert.Contains(t, names, "get_mcp_config_kandev")
 	assert.Contains(t, names, "list_pending_questions_kandev", "external mode must expose the external question-answering tools")
 	assert.Contains(t, names, "answer_question_kandev", "external mode must expose the external question-answering tools")
+	assert.Contains(t, names, "send_task_message_kandev", "external mode must expose operator same-session messaging")
+	assert.Contains(t, names, "get_task_message_status_kandev", "external mode must expose operator message status lookup")
+	assert.NotContains(t, names, "message_task_kandev", "external mode must not expose peer task messaging")
 	assert.NotContains(t, names, "ask_user_question_kandev", "external mode must not expose session-scoped tools")
 	assert.NotContains(t, names, "create_task_plan_kandev")
 }
@@ -111,6 +114,64 @@ func TestExternalMCP_ToolsCallDispatchesToBackend(t *testing.T) {
 	jsonLine := extractDataLine(resp.body)
 	require.NotEmpty(t, jsonLine)
 	assert.Contains(t, jsonLine, "ws-1")
+}
+
+func TestExternalMCP_SendTaskMessageAndStatusDispatchOverHTTP(t *testing.T) {
+	log := newTestLogger(t)
+
+	dispatcher := ws.NewDispatcher()
+	dispatcher.RegisterFunc(ws.ActionMCPSendTaskMessage, func(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
+		var req map[string]any
+		require.NoError(t, json.Unmarshal(msg.Payload, &req))
+		require.Equal(t, "task-1", req["task_id"])
+		require.Equal(t, "sess-1", req["session_id"])
+		require.Equal(t, "Reply exactly AE03_RESUME_OK.", req["content"])
+		require.Equal(t, "11111111-2222-4333-8444-555555555555", req["client_message_id"])
+		return ws.NewResponse(msg.ID, msg.Action, map[string]any{
+			"task_id":           "task-1",
+			"session_id":        "sess-1",
+			"message_id":        "11111111-2222-4333-8444-555555555555",
+			"client_message_id": "11111111-2222-4333-8444-555555555555",
+			"author_type":       "user",
+			"status":            "accepted",
+			"replayed":          false,
+		})
+	})
+	dispatcher.RegisterFunc(ws.ActionMCPGetTaskMessageStatus, func(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
+		return ws.NewResponse(msg.ID, msg.Action, map[string]any{
+			"found":             true,
+			"status":            "committed",
+			"task_id":           "task-1",
+			"session_id":        "sess-1",
+			"client_message_id": "11111111-2222-4333-8444-555555555555",
+			"message_id":        "11111111-2222-4333-8444-555555555555",
+			"retry_safe":        false,
+		})
+	})
+
+	backendClient := NewExternalDispatcherBackendClient(dispatcher, log)
+	srv := NewExternal(backendClient, log, "")
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	srv.RegisterBackendRoutes(router)
+
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	initReq := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0.0"}}}`
+	initResp := postJSONRPC(t, ts.URL+"/mcp", initReq, "")
+	require.Equal(t, http.StatusOK, initResp.statusCode)
+
+	sendReq := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_task_message_kandev","arguments":{"task_id":"task-1","session_id":"sess-1","content":"Reply exactly AE03_RESUME_OK.","client_message_id":"11111111-2222-4333-8444-555555555555"}}}`
+	resp := postJSONRPC(t, ts.URL+"/mcp", sendReq, initResp.sessionID)
+	require.Equal(t, http.StatusOK, resp.statusCode, "send response: %s", resp.body)
+	assert.Contains(t, extractDataLine(resp.body), `\"status\": \"accepted\"`)
+
+	statusReq := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_task_message_status_kandev","arguments":{"task_id":"task-1","session_id":"sess-1","client_message_id":"11111111-2222-4333-8444-555555555555"}}}`
+	resp = postJSONRPC(t, ts.URL+"/mcp", statusReq, initResp.sessionID)
+	require.Equal(t, http.StatusOK, resp.statusCode, "status response: %s", resp.body)
+	assert.Contains(t, extractDataLine(resp.body), `\"status\": \"committed\"`)
 }
 
 func TestExternalMCPRoutesPreserveHTTPAndSSEPaths(t *testing.T) {

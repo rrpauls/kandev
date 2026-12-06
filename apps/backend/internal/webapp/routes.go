@@ -71,6 +71,8 @@ func classifyNonSPA(requestPath string) (RouteKind, bool) {
 		return RouteKindWebSocket, true
 	case requestPath == "/health":
 		return RouteKindHealth, true
+	case requestPath == "/.well-known" || strings.HasPrefix(requestPath, "/.well-known/"):
+		return RouteKindStatic, true
 	case isStaticPath(requestPath):
 		return RouteKindStatic, true
 	default:

@@ -1299,6 +1299,10 @@ func TestServerModeExternal_RegistersCorrectTools(t *testing.T) {
 	// agent-facing ask_user_question_kandev stays off this surface (spec S3).
 	assert.Contains(t, tools, "list_pending_questions_kandev")
 	assert.Contains(t, tools, "answer_question_kandev")
+
+	// External mode includes operator follow-up messaging and read-only status lookup.
+	assert.Contains(t, tools, "send_task_message_kandev")
+	assert.Contains(t, tools, "get_task_message_status_kandev")
 }
 
 func TestServerModeExternal_ToolCount(t *testing.T) {
@@ -1309,9 +1313,11 @@ func TestServerModeExternal_ToolCount(t *testing.T) {
 	s := New(backend, "", "", 0, log, "", true, ModeExternal)
 	tools := getRegisteredToolNames(s)
 	// Baseline 42 tools plus the five compact settings tools, the audited
-	// cross-workspace transfer tool, and generic task update.
+	// cross-workspace transfer tool, generic task update, and the two external
+	// operator follow-up message tools (send_task_message_kandev,
+	// get_task_message_status_kandev).
 	// add_branch_to_task_kandev is task-mode only — external coding agents have no live session to attach a worktree to.
-	assert.Equal(t, 51, len(tools))
+	assert.Equal(t, 53, len(tools))
 	assert.NotContains(t, tools, "add_branch_to_task_kandev")
 }
 

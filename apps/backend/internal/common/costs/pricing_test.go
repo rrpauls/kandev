@@ -92,6 +92,7 @@ func TestProviderFromCLI(t *testing.T) {
 	}{
 		{"claude-acp", "anthropic"},
 		{"codex-acp", "openai"},
+		{"codex-app-server", "openai"},
 		{"openai-acp", "openai"},
 		{"gemini", "google"},
 		{"gemini-acp", "google"},

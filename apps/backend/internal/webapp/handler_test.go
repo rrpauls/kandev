@@ -151,3 +151,35 @@ func TestHandlerDoesNotFallBackToSPAShellForMissingServiceWorker(t *testing.T) {
 		t.Fatalf("status = %d, want %d (a worker URL must never answer with the HTML shell)", resp.Code, http.StatusNotFound)
 	}
 }
+
+func TestHandlerDoesNotFallBackToSPAShellForWellKnownOAuthPaths(t *testing.T) {
+	t.Parallel()
+
+	handler := NewHandler(fstest.MapFS{
+		"index.html": {Data: []byte("<html><head></head><body></body></html>")},
+	})
+
+	for _, path := range []string{
+		"/.well-known",
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/mcp",
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/openid-configuration",
+	} {
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, path, nil))
+		if resp.Code != http.StatusNotFound {
+			t.Fatalf("%s status = %d, want %d (must not serve SPA HTML shell)", path, resp.Code, http.StatusNotFound)
+		}
+		if ct := resp.Header().Get("Content-Type"); strings.Contains(ct, "text/html") {
+			t.Fatalf("%s Content-Type = %q, must not be text/html", path, ct)
+		}
+	}
+
+	// Ensure normal SPA root still serves HTML.
+	rootResp := httptest.NewRecorder()
+	handler.ServeHTTP(rootResp, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rootResp.Code != http.StatusOK || !strings.Contains(rootResp.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("/ status=%d ct=%q, want 200 text/html", rootResp.Code, rootResp.Header().Get("Content-Type"))
+	}
+}

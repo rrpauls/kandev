@@ -508,6 +508,8 @@ const (
 	ActionMCPAskParentQuestion                     = "mcp.ask_parent_question"
 	ActionMCPListPendingQuestions                  = "mcp.list_pending_questions"
 	ActionMCPAnswerQuestion                        = "mcp.answer_question"
+	ActionMCPSendTaskMessage                       = "mcp.send_task_message"
+	ActionMCPGetTaskMessageStatus                  = "mcp.get_task_message_status"
 	ActionMCPCreateTaskPlan                        = "mcp.create_task_plan"
 	ActionMCPGetTaskPlan                           = "mcp.get_task_plan"
 	ActionMCPUpdateTaskPlan                        = "mcp.update_task_plan"

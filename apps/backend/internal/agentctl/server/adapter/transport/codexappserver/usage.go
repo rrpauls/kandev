@@ -14,6 +14,11 @@ const (
 	nativeUsageSourceTurnFallback = "turn_fallback"
 )
 
+type contextSample struct {
+	size int64
+	used int64
+}
+
 func (a *Adapter) handleTokenUsageNotification(params map[string]any) {
 	var notification protocol.ThreadTokenUsageUpdatedNotification
 	encoded, err := json.Marshal(params)
@@ -21,19 +26,53 @@ func (a *Adapter) handleTokenUsageNotification(params map[string]any) {
 		return
 	}
 	threadID := notification.ThreadID
+	rootThreadID, _, isChild := a.eventScope(threadID)
+	isRoot := threadID == rootThreadID && !isChild
 	key := nativeTurnKey(threadID, notification.TurnID)
 	a.mu.Lock()
 	a.latestTokenTotals[threadID] = notification.TokenUsage.Total
 	if notification.TokenUsage.ModelContextWindow != nil && *notification.TokenUsage.ModelContextWindow > 0 {
 		a.latestContextWindows[threadID] = *notification.TokenUsage.ModelContextWindow
 	}
+	var contextEvent *streams.AgentEvent
+	if isRoot {
+		if contextSize := a.latestContextWindows[threadID]; contextSize > 0 {
+			used := contextUsedTokens(notification.TokenUsage.Last)
+			sample := contextSample{size: contextSize, used: used}
+			if a.contextSamples[rootThreadID] != sample {
+				a.contextSamples[rootThreadID] = sample
+				contextEvent = &streams.AgentEvent{
+					Type:                   streams.EventTypeContextWindow,
+					SessionID:              rootThreadID,
+					ContextWindowSize:      contextSize,
+					ContextWindowUsed:      used,
+					ContextWindowRemaining: max(contextSize-used, 0),
+					ContextEfficiency:      float64(used) / float64(contextSize) * 100,
+				}
+			}
+		}
+	}
 	shouldFallback := a.completedProviderTurns[key] && !a.turnResponseObserved[key] && !a.turnFallbackSelected[key]
 	current := notification.TokenUsage.Total
 	baseline, hasBaseline := a.turnTokenBaselines[key], a.turnHasTokenBaseline[key]
 	a.mu.Unlock()
+	if contextEvent != nil {
+		a.emit(*contextEvent)
+	}
 	if shouldFallback && hasBaseline {
 		a.emitFallbackObservation(threadID, notification.TurnID, baseline, current)
 	}
+}
+
+func contextUsedTokens(last protocol.TokenUsageBreakdown) int64 {
+	used := last.TotalTokens
+	if used <= 0 && (last.InputTokens > 0 || last.OutputTokens > 0) {
+		used = last.InputTokens + last.OutputTokens
+	}
+	if used < 0 {
+		return 0
+	}
+	return used
 }
 
 func (a *Adapter) beginProviderTurn(threadID, turnID string) {

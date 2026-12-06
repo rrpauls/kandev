@@ -1,6 +1,7 @@
 package acpcompat
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"regexp"
 	"sort"
@@ -76,6 +77,9 @@ func ParseAntigravityNativeErrorPayload(payload []byte) (AntigravityErrorEnvelop
 	if len(payload) == 0 {
 		return AntigravityErrorEnvelope{}, false
 	}
+	if isAntigravityJournalBinaryError(payload) {
+		return AntigravityErrorEnvelope{Message: "Antigravity native journal recorded a binary error envelope; provider details are unavailable"}, true
+	}
 	text := boundAntigravityText(string(payload))
 	if strings.TrimSpace(text) == "" {
 		return AntigravityErrorEnvelope{}, false
@@ -88,6 +92,65 @@ func ParseAntigravityNativeErrorPayload(payload []byte) (AntigravityErrorEnvelop
 	env.Message = boundAntigravityMessage(env.Message)
 	normalizeAntigravityQuota(&env)
 	return env, true
+}
+
+// isAntigravityJournalBinaryError recognizes the observed native trajectory
+// wrapper, not the private schema of its nested diagnostics. Bytes inside the
+// wrapper must not be used as text evidence for quota or other error classes.
+// Payloads truncated at AntigravityMaxErrorPayloadBytes by the SQLite substr
+// read cap are still recognized once the step-type tag and detail field header
+// are verified.
+func isAntigravityJournalBinaryError(payload []byte) bool {
+	truncated := len(payload) == AntigravityMaxErrorPayloadBytes
+	var errorStep, detail bool
+	for len(payload) > 0 {
+		tag, n := binary.Uvarint(payload)
+		if n <= 0 {
+			return truncated && errorStep && detail
+		}
+		field, wire := tag>>3, tag&7
+		if field == 0 || field > (1<<29)-1 {
+			return false
+		}
+		payload = payload[n:]
+		switch wire {
+		case 0:
+			value, used := binary.Uvarint(payload)
+			if used <= 0 {
+				return truncated && errorStep && detail
+			}
+			if field == 1 {
+				if errorStep || value != AntigravityErrorStepType {
+					return false
+				}
+				errorStep = true
+			}
+			payload = payload[used:]
+		case 1:
+			if len(payload) < 8 {
+				return truncated && errorStep && detail
+			}
+			payload = payload[8:]
+		case 2:
+			size, used := binary.Uvarint(payload)
+			if used <= 0 {
+				return truncated && errorStep && detail
+			}
+			if size > uint64(len(payload)-used) {
+				return truncated && errorStep && (detail || (field == 5 && size > 0))
+			}
+			detail = detail || (field == 5 && size > 0)
+			payload = payload[used+int(size):]
+		case 5:
+			if len(payload) < 4 {
+				return truncated && errorStep && detail
+			}
+			payload = payload[4:]
+		default:
+			return false
+		}
+	}
+	return errorStep && detail
 }
 
 func normalizeAntigravityQuota(env *AntigravityErrorEnvelope) {

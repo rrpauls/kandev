@@ -113,7 +113,7 @@ func ProviderFromCLI(cli string) string {
 	switch cli {
 	case "claude-acp":
 		return "anthropic"
-	case "codex-acp", "openai-acp":
+	case "codex-acp", "openai-acp", "codex-app-server":
 		return "openai"
 	case "gemini", "gemini-acp":
 		return "google"

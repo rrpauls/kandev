@@ -97,6 +97,7 @@ type Adapter struct {
 	backgroundCancel         context.CancelFunc
 	latestTokenTotals        map[string]protocol.TokenUsageBreakdown
 	latestContextWindows     map[string]int64
+	contextSamples           map[string]contextSample
 	turnTokenBaselines       map[string]protocol.TokenUsageBreakdown
 	turnHasTokenBaseline     map[string]bool
 	turnModels               map[string]string
@@ -124,6 +125,7 @@ func NewAdapter(cfg *shared.Config, log *logger.Logger) *Adapter {
 		backgrounds:            make(map[string]protocol.BackgroundTerminal),
 		latestTokenTotals:      make(map[string]protocol.TokenUsageBreakdown),
 		latestContextWindows:   make(map[string]int64),
+		contextSamples:         make(map[string]contextSample),
 		turnTokenBaselines:     make(map[string]protocol.TokenUsageBreakdown),
 		turnHasTokenBaseline:   make(map[string]bool),
 		turnModels:             make(map[string]string),
@@ -226,6 +228,9 @@ func (a *Adapter) NewSession(ctx context.Context, servers []agenttypes.McpServer
 	a.earlyChildActivities = make(map[string]string)
 	a.backgrounds = make(map[string]protocol.BackgroundTerminal)
 	a.backgroundSnapshotLoaded = false
+	a.latestTokenTotals[response.Thread.ID] = protocol.TokenUsageBreakdown{}
+	delete(a.latestContextWindows, response.Thread.ID)
+	delete(a.contextSamples, response.Thread.ID)
 	if response.Model != "" {
 		a.modelID = response.Model
 	}
@@ -430,6 +435,10 @@ func (a *Adapter) SetModel(_ context.Context, modelID string) error {
 	}
 	a.mu.Lock()
 	a.modelID = modelID
+	if a.threadID != "" {
+		delete(a.contextSamples, a.threadID)
+		delete(a.latestContextWindows, a.threadID)
+	}
 	a.mu.Unlock()
 	return nil
 }

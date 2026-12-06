@@ -422,6 +422,8 @@ func (h *MessageHandlers) httpGetShellOutput(c *gin.Context) {
 
 func (h *MessageHandlers) registerWS(dispatcher *ws.Dispatcher) {
 	dispatcher.RegisterFunc(ws.ActionMessageAdd, h.wsAddMessage)
+	dispatcher.RegisterFunc(ws.ActionMCPSendTaskMessage, h.wsMCPSendTaskMessage)
+	dispatcher.RegisterFunc(ws.ActionMCPGetTaskMessageStatus, h.wsMCPGetTaskMessageStatus)
 	dispatcher.RegisterFunc(ws.ActionMessageDismissGitPushError, h.wsDismissGitPushErrorMessage)
 	dispatcher.RegisterFunc(ws.ActionMessageList, h.wsListMessages)
 	dispatcher.RegisterFunc(ws.ActionMessageSearch, h.wsSearchMessages)
@@ -673,6 +675,7 @@ type wsAddMessageRequest struct {
 	promptReferencesPrepared        bool
 	initialTaskBriefDispatchPending bool
 	deliverySubmissionID            string
+	disallowSessionSwitch           bool
 }
 
 type addMessageReplayIdentity struct {
@@ -778,6 +781,16 @@ func (h *MessageHandlers) wsAddMessage(ctx context.Context, msg *ws.Message) (*w
 	// Validate the task/session relationship before loading either mutable task
 	// state or its description. Authorizing the two IDs independently would let
 	// a mismatched request compose one task's brief for another task's session.
+	return h.wsAddMessageAdmitted(ctx, admissionCtx, msg, req, requestFingerprint)
+}
+
+func (h *MessageHandlers) wsAddMessageAdmitted(
+	ctx, admissionCtx context.Context,
+	msg *ws.Message,
+	req wsAddMessageRequest,
+	requestFingerprint string,
+) (*ws.Message, error) {
+	var err error
 	if err := h.service.AuthorizeTaskSessionPromptAccess(admissionCtx, req.TaskID, req.TaskSessionID); err != nil {
 		if service.IsForbidden(err) {
 			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeForbidden, "Cannot send messages to this session", nil)
@@ -896,6 +909,14 @@ func (h *MessageHandlers) wsAddMessage(ctx context.Context, msg *ws.Message) (*w
 				SessionID: sessionResp.Session.ID,
 				State:     sessionResp.Session.State,
 			}), nil
+		}
+		if req.disallowSessionSwitch && sessionResp.Session.ID != submittedSessionID {
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeConflict,
+				"Target session changed during turn start; external send refused to switch sessions",
+				map[string]interface{}{
+					messageFieldSessionID: sessionResp.Session.ID,
+					"session_state":       string(sessionResp.Session.State),
+				})
 		}
 		req.TaskSessionID = sessionResp.Session.ID
 	}

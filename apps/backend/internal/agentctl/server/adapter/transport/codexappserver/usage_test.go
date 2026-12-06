@@ -251,3 +251,83 @@ func TestRawResponseUsageNotificationDecodesOptionalUsage(t *testing.T) {
 		t.Fatalf("decoded raw response = %#v", got)
 	}
 }
+
+func TestTokenUsageNotificationEmitsContextWindowForRootThreadOnly(t *testing.T) {
+	a := NewAdapter(nil, nil)
+	defer func() { _ = a.Close() }()
+	a.threadID = "thread-1"
+	a.children["child-thread"] = childBinding{parentThreadID: "thread-1", toolCallID: "call-1", model: "child-model"}
+
+	// Child thread token usage must not overwrite root session's context window.
+	a.handleTokenUsageNotification(map[string]any{
+		"threadId": "child-thread", "turnId": "child-turn",
+		"tokenUsage": map[string]any{
+			"total":              map[string]any{"inputTokens": 500, "outputTokens": 50, "totalTokens": 550},
+			"last":               map[string]any{"inputTokens": 500, "outputTokens": 50, "totalTokens": 550},
+			"modelContextWindow": 128000,
+		},
+	})
+	select {
+	case event := <-a.Updates():
+		t.Fatalf("unexpected child context window event: %#v", event)
+	default:
+	}
+
+	// Root thread emits context_window.
+	a.handleTokenUsageNotification(map[string]any{
+		"threadId": "thread-1", "turnId": "turn-1",
+		"tokenUsage": map[string]any{
+			"total":              map[string]any{"inputTokens": 12000, "cachedInputTokens": 8000, "outputTokens": 400, "totalTokens": 12400},
+			"last":               map[string]any{"inputTokens": 12000, "cachedInputTokens": 8000, "outputTokens": 400, "totalTokens": 12400},
+			"modelContextWindow": 258400,
+		},
+	})
+	event := <-a.Updates()
+	if event.Type != streams.EventTypeContextWindow {
+		t.Fatalf("event.Type = %q, want %q", event.Type, streams.EventTypeContextWindow)
+	}
+	if event.SessionID != "thread-1" || event.ContextWindowSize != 258400 || event.ContextWindowUsed != 12400 || event.ContextWindowRemaining != 246000 {
+		t.Fatalf("context window event = %#v", event)
+	}
+
+	// Identical sample is deduplicated.
+	a.handleTokenUsageNotification(map[string]any{
+		"threadId": "thread-1", "turnId": "turn-1",
+		"tokenUsage": map[string]any{
+			"total":              map[string]any{"inputTokens": 12000, "cachedInputTokens": 8000, "outputTokens": 400, "totalTokens": 12400},
+			"last":               map[string]any{"inputTokens": 12000, "cachedInputTokens": 8000, "outputTokens": 400, "totalTokens": 12400},
+			"modelContextWindow": 258400,
+		},
+	})
+	select {
+	case dup := <-a.Updates():
+		t.Fatalf("duplicate context window event emitted: %#v", dup)
+	default:
+	}
+}
+
+func TestFirstTurnFallbackEmitsUsageWhenBaselineInitialized(t *testing.T) {
+	a := NewAdapter(nil, nil)
+	defer func() { _ = a.Close() }()
+	a.threadID = "thread-1"
+	a.modelID = "gpt-6-luna"
+	a.latestTokenTotals["thread-1"] = protocol.TokenUsageBreakdown{}
+
+	a.beginProviderTurn("thread-1", "turn-1")
+	a.handleTokenUsageNotification(map[string]any{
+		"threadId": "thread-1", "turnId": "turn-1",
+		"tokenUsage": map[string]any{
+			"total": map[string]any{"inputTokens": 1000, "cachedInputTokens": 600, "outputTokens": 200, "totalTokens": 1200},
+			"last":  map[string]any{"inputTokens": 1000, "cachedInputTokens": 600, "outputTokens": 200, "totalTokens": 1200},
+		},
+	})
+	a.finalizeProviderTurn("thread-1", "turn-1")
+
+	event := <-a.Updates()
+	if event.Type != streams.EventTypeUsageObservation || event.UsageObservation == nil || event.UsageObservation.Source != nativeUsageSourceTurnFallback {
+		t.Fatalf("event = %#v, want turn_fallback usage observation", event)
+	}
+	if event.Usage.InputTokens != 400 || event.Usage.CachedReadTokens != 600 || event.Usage.OutputTokens != 200 || event.Usage.TotalTokens != 1200 {
+		t.Fatalf("usage = %#v", event.Usage)
+	}
+}
