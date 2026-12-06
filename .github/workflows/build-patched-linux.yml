@@ -1,0 +1,85 @@
+name: Build Patched Kandev (linux/amd64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kandev_version:
+        description: "Version string embedded into binaries (e.g. v0.106.0)"
+        required: false
+        default: "v0.106.0"
+  push:
+    branches:
+      - "patched/*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-amd64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
+        with:
+          version: "9.15.9"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: apps/pnpm-lock.yaml
+
+      - name: Install frontend dependencies & build web SPA
+        env:
+          KANDEV_VERSION: ${{ inputs.kandev_version || 'v0.106.0' }}
+          VITE_KANDEV_API_PORT: ""
+          VITE_KANDEV_DEBUG: ""
+        run: |
+          pnpm -C apps install --frozen-lockfile
+          pnpm -C apps --filter @kandev/web build
+          mkdir -p apps/backend/internal/webapp/embedded/generated
+          cp -r apps/web/dist/* apps/backend/internal/webapp/embedded/generated/
+          test -f apps/backend/internal/webapp/embedded/generated/index.html
+
+      - name: Setup Go
+        uses: actions/setup-go@5064d95ba18d4a9dda7c4cc67adeb03aea1a2a14 # v7.0.0
+        with:
+          go-version-file: apps/backend/go.mod
+          cache-dependency-path: apps/backend/go.sum
+
+      - name: Run targeted backend tests
+        working-directory: apps/backend
+        run: |
+          go test \
+            ./internal/agentctl/server/adapter/transport/codexappserver/... \
+            ./internal/common/costs/... \
+            ./internal/task/usage/... \
+            ./internal/agentctl/acpcompat/... \
+            ./internal/task/handlers/... \
+            ./internal/webapp/...
+
+      - name: Build kandev and agentctl (linux/amd64)
+        env:
+          KANDEV_VERSION: ${{ inputs.kandev_version || 'v0.106.0' }}
+        run: |
+          set -euo pipefail
+          COMMIT="$(git rev-parse HEAD)"
+          BUILD_TIME="$(git show -s --format=%cI HEAD)"
+          cd apps/backend
+          mkdir -p dist-bin
+          LDFLAGS="-s -w -X main.Version=${KANDEV_VERSION} -X main.Commit=${COMMIT} -X main.BuildTime=${BUILD_TIME}"
+          CGO_ENABLED=1 go build -trimpath -buildvcs=false -tags fts5 -ldflags "${LDFLAGS}" -o dist-bin/kandev ./cmd/kandev
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "${LDFLAGS}" -o dist-bin/agentctl ./cmd/agentctl
+          (cd dist-bin && sha256sum kandev agentctl > sha256sums.txt)
+          cat dist-bin/sha256sums.txt
+
+      - name: Upload linux/amd64 binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: kandev-patched-linux-amd64
+          path: apps/backend/dist-bin/
+          if-no-files-found: error
