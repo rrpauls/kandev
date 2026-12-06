@@ -86,8 +86,8 @@ jobs:
           CGO_CFLAGS: "-march=x86-64 -mtune=generic"
         run: |
           set -euo pipefail
-          COMMIT="$(git rev-parse HEAD)"
-          BUILD_TIME="$(git show -s --format=%cI HEAD)"
+          COMMIT="${GITHUB_SHA}"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           cd apps/backend
           mkdir -p dist-bin
           LDFLAGS="-s -w -X main.Version=${KANDEV_VERSION} -X main.Commit=${COMMIT} -X main.BuildTime=${BUILD_TIME}"
