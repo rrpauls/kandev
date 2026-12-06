@@ -79,6 +79,7 @@ jobs:
             ./internal/webapp/...
 
       - name: Build kandev and agentctl (linux/amd64, baseline x86-64)
+        shell: bash
         env:
           KANDEV_VERSION: ${{ inputs.kandev_version || 'v0.106.0' }}
           GOAMD64: v1
