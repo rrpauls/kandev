@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  build-linux-amd64:
+  build-web:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -41,15 +41,31 @@ jobs:
         run: |
           pnpm -C apps install --frozen-lockfile
           pnpm -C apps --filter @kandev/web build
-          mkdir -p apps/backend/internal/webapp/embedded/generated
-          cp -r apps/web/dist/* apps/backend/internal/webapp/embedded/generated/
-          test -f apps/backend/internal/webapp/embedded/generated/index.html
 
-      - name: Setup Go
-        uses: actions/setup-go@5064d95ba18d4a9dda7c4cc67adeb03aea1a2a14 # v7.0.0
+      - name: Upload web bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          go-version-file: apps/backend/go.mod
-          cache-dependency-path: apps/backend/go.sum
+          name: web-bundle
+          path: apps/web/dist
+          if-no-files-found: error
+
+  build-linux-amd64:
+    needs: [build-web]
+    runs-on: ubuntu-latest
+    container:
+      image: golang:1.26-bookworm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Download web bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: web-bundle
+          path: apps/backend/internal/webapp/embedded/generated
+
+      - name: Verify embedded web bundle
+        run: test -f apps/backend/internal/webapp/embedded/generated/index.html
 
       - name: Run targeted backend tests
         working-directory: apps/backend
@@ -62,9 +78,11 @@ jobs:
             ./internal/task/handlers/... \
             ./internal/webapp/...
 
-      - name: Build kandev and agentctl (linux/amd64)
+      - name: Build kandev and agentctl (linux/amd64, baseline x86-64)
         env:
           KANDEV_VERSION: ${{ inputs.kandev_version || 'v0.106.0' }}
+          GOAMD64: v1
+          CGO_CFLAGS: "-march=x86-64 -mtune=generic"
         run: |
           set -euo pipefail
           COMMIT="$(git rev-parse HEAD)"
